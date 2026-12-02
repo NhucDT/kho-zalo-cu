@@ -39,12 +39,13 @@ pub fn export(
     folder_name: &str,
     tz_offset_min: i32,
 ) -> AppResult<ExportSummary> {
-    let home = std::env::var_os("HOME")
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or_else(|| AppError::Io("HOME not set".into()))?;
     let dest_root = home
         .join("Downloads")
-        .join("my-zalo-export")
+        .join("Kho-Zalo-luu")
         .join(sanitize(folder_name));
 
     let summary = export_to(paths, allowed_root, dest_root.clone(), tz_offset_min)?;
@@ -53,6 +54,11 @@ pub fn export(
     #[cfg(target_os = "macos")]
     if summary.exported > 0 {
         let _ = std::process::Command::new("open").arg(&dest_root).spawn();
+    }
+
+    #[cfg(target_os = "windows")]
+    if summary.exported > 0 {
+        let _ = std::process::Command::new("explorer").arg(&dest_root).spawn();
     }
 
     Ok(summary)

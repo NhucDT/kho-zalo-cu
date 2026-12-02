@@ -25,6 +25,8 @@ pub struct CurrentSource {
 #[derive(Default)]
 pub struct AppState {
     current: Mutex<Option<CurrentSource>>,
+    /// Extra read-only roots (the live Zalo data folders) — readable, never written.
+    extras: Mutex<Vec<PathBuf>>,
 }
 
 impl AppState {
@@ -36,6 +38,12 @@ impl AppState {
     pub fn set_current(&self, id: String, root: PathBuf) {
         let canonical = root.canonicalize().unwrap_or(root);
         *self.current.lock().unwrap() = Some(CurrentSource { id, root: canonical });
+    }
+
+    /// Replace the extra read-only roots.
+    pub fn set_extras(&self, roots: Vec<PathBuf>) {
+        *self.extras.lock().unwrap() =
+            roots.into_iter().map(|r| r.canonicalize().unwrap_or(r)).collect();
     }
 
     /// The active source, if one has been selected.
@@ -68,7 +76,9 @@ impl AppState {
         let Some(current) = guard.as_ref() else {
             return Err(AppError::NoSource);
         };
-        if canonical.starts_with(&current.root) {
+        if canonical.starts_with(&current.root)
+            || self.extras.lock().unwrap().iter().any(|r| canonical.starts_with(r))
+        {
             Ok(canonical)
         } else {
             Err(AppError::AccessDenied(raw.display().to_string()))

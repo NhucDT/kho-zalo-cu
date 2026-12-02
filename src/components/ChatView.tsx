@@ -21,7 +21,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 // ---- Kho Zalo cũ: danh sách, sắp xếp, phân loại -----------------------------
 
 type Status = "" | "giu" | "luu" | "bo" | "daxoa";
-type ListFilter = "todo" | "all" | "group" | "person" | "giu" | "luu" | "bo";
+type ListFilter = "todo" | "all" | "group" | "person" | "giu" | "luu" | "bo" | "deep";
 type SortKey = "size" | "count" | "rate" | "newest" | "oldest" | "name";
 type Freq = "all" | "nhieu" | "vua" | "it";
 
@@ -33,6 +33,7 @@ const LIST_FILTERS: { key: ListFilter; label: string }[] = [
   { key: "giu", label: "⭐ Giữ" },
   { key: "luu", label: "✅ Đã lưu" },
   { key: "bo", label: "🗑 Đã bỏ" },
+  { key: "deep", label: "🔎 Lục sâu" },
 ];
 
 const SORTS: { key: SortKey; label: string }[] = [
@@ -102,6 +103,12 @@ export function ChatView() {
   const [scanning, setScanning] = useState(false);
   const [trash, setTrash] = useState<{ files: number; bytes: number } | null>(null);
   const [cleaning, setCleaning] = useState(false);
+  const [deep, setDeep] = useState<Conversation[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [daily, setDaily] = useState<boolean | null>(null);
+  const [exportAge, setExportAge] = useState<number | null>(null);
 
   async function load(refresh: boolean) {
     setScanning(true);
@@ -118,9 +125,91 @@ export function ChatView() {
     }
   }
 
+  // Mở app: hiện danh sách đã lưu sẵn, rồi chép phần mới từ Zalo đang dùng.
   useEffect(() => {
-    load(false);
+    (async () => {
+      await load(false);
+      api.khoSchedule().then(setDaily).catch(() => {});
+      api
+        .khoMeta()
+        .then((m) => setExportAge(Math.floor((Date.now() / 1000 - m.lastExport) / 86400)))
+        .catch(() => {});
+      try {
+        setSyncMsg("Đang chép ảnh, video mới từ Zalo đang dùng…");
+        const r = await api.khoSync();
+        if (r.sources.length === 0) setSyncMsg("Chưa tìm thấy thư mục dữ liệu của Zalo đang dùng.");
+        else if (r.copied > 0) {
+          setSyncMsg(`Đã chép ${r.copied.toLocaleString()} tệp mới (${formatBytes(r.bytes)}) từ Zalo đang dùng.`);
+          load(true);
+        } else if (r.notes.length > 0) setSyncMsg(`Chưa chép được: ${r.notes[0]}`);
+        else setSyncMsg("Kho đã có đủ ảnh, video của Zalo đang dùng.");
+      } catch (e) {
+        setSyncMsg(`Không chép được: ${errMessage(e)}`);
+      }
+    })();
   }, []);
+
+  useEffect(() => {
+    if (filter === "deep" && deep === null) {
+      api.khoDeepList().then(setDeep).catch((e) => setError(errMessage(e)));
+    }
+  }, [filter]);
+
+  async function keep(c: Conversation) {
+    const next: Status = statusOf(c) === "giu" ? "" : "giu";
+    await api.khoSetStatus(c.id, next);
+    updateMark(c.id, { status: next });
+  }
+
+  async function discard(c: Conversation) {
+    try {
+      await api.discardConversation(c.id);
+      updateMark(c.id, { status: "bo" });
+      api.khoTrashInfo().then(setTrash).catch(() => {});
+    } catch (e) {
+      window.alert(`Không dời được: ${errMessage(e)}`);
+    }
+  }
+
+  async function restore(c: Conversation) {
+    try {
+      await api.restoreConversation(c.id);
+      updateMark(c.id, { status: "" });
+      api.khoTrashInfo().then(setTrash).catch(() => {});
+    } catch (e) {
+      window.alert(`Không hoàn tác được: ${errMessage(e)}`);
+    }
+  }
+
+  async function bulk(action: "bo" | "giu") {
+    const list = (conversations ?? []).filter((c) => picked.has(c.id));
+    if (list.length === 0) return;
+    const bytes = list.reduce((s, c) => s + c.totalSize, 0);
+    if (action === "bo") {
+      const ok = window.confirm(
+        `Bỏ ${list.length} cuộc trò chuyện (${formatBytes(bytes)})?\n\n` +
+          `Ảnh, video sẽ dời vào thư mục chờ xóa. Chưa xóa thật, vẫn Hoàn tác được.`
+      );
+      if (!ok) return;
+    }
+    for (const c of list) {
+      if (action === "bo") await discard(c);
+      else {
+        await api.khoSetStatus(c.id, "giu");
+        updateMark(c.id, { status: "giu" });
+      }
+    }
+    setPicked(new Set());
+    setPicking(false);
+  }
+
+  async function toggleDaily() {
+    try {
+      setDaily(await api.khoSchedule(!daily));
+    } catch (e) {
+      window.alert(`Không đặt được lịch: ${errMessage(e)}`);
+    }
+  }
 
   const statusOf = (c: Conversation): Status => (marks[c.id]?.status ?? "") as Status;
   const nameOf = (c: Conversation): string => marks[c.id]?.name || c.name;
@@ -130,6 +219,7 @@ export function ChatView() {
   }
 
   const visible = useMemo(() => {
+    if (filter === "deep") return deep ?? [];
     if (!conversations) return [];
     const q = search.trim().toLowerCase();
     let list = conversations.filter((c) => {
@@ -166,7 +256,38 @@ export function ChatView() {
     };
     list = [...list].sort(by[sort]);
     return list;
-  }, [conversations, marks, search, filter, sort, freq]);
+  }, [conversations, marks, search, filter, sort, freq, deep]);
+
+  // Phím tắt duyệt nhanh: ↑ ↓ chuyển cuộc trò chuyện, G = Giữ, B = Bỏ.
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyRef.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null;
+    if (t && ["INPUT", "SELECT", "TEXTAREA"].includes(t.tagName)) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector(".kho-lightbox")) return;
+    const i = visible.findIndex((c) => c.id === activeId);
+    const cur = i >= 0 ? visible[i] : null;
+    const k = e.key.toLowerCase();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const n = visible[i + (e.key === "ArrowDown" ? 1 : -1)];
+      if (n) setActiveId(n.id);
+      e.preventDefault();
+    } else if (cur && cur.kind !== "deep" && (k === "g" || k === "b")) {
+      const next = visible[i + 1] ?? visible[i - 1];
+      if (k === "g") keep(cur);
+      else if (statusOf(cur) !== "bo") discard(cur);
+      if (filter === "todo" && next) setActiveId(next.id);
+      e.preventDefault();
+    }
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => keyRef.current(e);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
+  useEffect(() => {
+    document.querySelector(".conv-row.active")?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
 
   const summary = useMemo(() => {
     if (!conversations) return null;
@@ -223,7 +344,8 @@ export function ChatView() {
     }
   }
 
-  const active = conversations?.find((c) => c.id === activeId) ?? null;
+  const active =
+    conversations?.find((c) => c.id === activeId) ?? deep?.find((c) => c.id === activeId) ?? null;
 
   if (error) return <div className="error" style={{ padding: 24 }}>{error}</div>;
   if (!conversations)
@@ -256,6 +378,24 @@ export function ChatView() {
             <button className="kho-btn danger full" onClick={cleanTrash} disabled={cleaning}>
               {cleaning ? "Đang dọn…" : "🧹 Dọn bộ nhớ (xóa hẳn mục đã Bỏ)"}
             </button>
+            <div className="kho-sum-row small" style={{ marginBottom: 0 }}>
+              <span>⏰ Tự chép từ Zalo mỗi ngày (12:15)</span>
+              <button className={`kho-btn${daily ? " on" : ""}`} onClick={toggleDaily} disabled={daily === null}>
+                {daily ? "Đang bật" : "Bật"}
+              </button>
+            </div>
+            {syncMsg && <div className="kho-note">{syncMsg}</div>}
+            {exportAge !== null && exportAge >= 30 && (
+              <div className="kho-note warn">
+                Đã {exportAge} ngày chưa Xuất dữ liệu Zalo. Mở Zalo → Cài đặt → Dữ liệu → Khác → Xuất dữ liệu.{" "}
+                <button
+                  className="link-btn"
+                  onClick={() => api.khoMarkExported().then(() => setExportAge(0))}
+                >
+                  Tôi đã xuất hôm nay
+                </button>
+              </div>
+            )}
           </div>
         )}
         <div className="conv-search">
@@ -275,6 +415,39 @@ export function ChatView() {
             </button>
           ))}
         </div>
+        {filter !== "deep" && (
+          <div className="kho-pickbar">
+            {picking ? (
+              <>
+                <span>Đã chọn {picked.size}</span>
+                <button className="kho-btn" onClick={() => setPicked(new Set(visible.map((c) => c.id)))}>
+                  Chọn hết
+                </button>
+                <button className="kho-btn" onClick={() => bulk("giu")} disabled={picked.size === 0}>
+                  ⭐ Giữ
+                </button>
+                <button className="kho-btn danger" onClick={() => bulk("bo")} disabled={picked.size === 0}>
+                  🗑 Bỏ
+                </button>
+                <button className="kho-btn ghost" onClick={() => { setPicking(false); setPicked(new Set()); }}>
+                  Thôi
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="kho-btn" onClick={() => setPicking(true)}>☑ Chọn nhiều</button>
+                <span className="kho-keys">Phím: ↑↓ chuyển · G giữ · B bỏ</span>
+              </>
+            )}
+          </div>
+        )}
+        {filter === "deep" && (
+          <div className="kho-note" style={{ margin: 8 }}>
+            Các thư mục Zalo không hiện ra: bộ đệm, ảnh thu nhỏ, tệp tạm. Có thể còn ảnh của tin nhắn đã xóa
+            hoặc thu hồi. Chỉ xem, không sửa gì.
+            {deep === null && " Đang quét…"}
+          </div>
+        )}
         {filter === "person" && (
           <div className="kho-chips sub">
             {(Object.keys(FREQ_LABEL) as Freq[]).map((k) => (
@@ -292,6 +465,14 @@ export function ChatView() {
               name={nameOf(c)}
               status={statusOf(c)}
               active={c.id === activeId}
+              picked={picking ? picked.has(c.id) : null}
+              onPick={() =>
+                setPicked((p) => {
+                  const n = new Set(p);
+                  n.has(c.id) ? n.delete(c.id) : n.add(c.id);
+                  return n;
+                })
+              }
               onClick={() => setActiveId(c.id)}
             />
           ))}
@@ -307,7 +488,9 @@ export function ChatView() {
             status={statusOf(active)}
             onStatus={(st) => updateMark(active.id, { status: st })}
             onRename={(n) => updateMark(active.id, { name: n })}
-            onTrashChanged={() => api.khoTrashInfo().then(setTrash).catch(() => {})}
+            onKeep={() => keep(active)}
+            onDiscard={() => discard(active)}
+            onRestore={() => restore(active)}
           />
         ) : (
           <div className="hint">Chọn một cuộc trò chuyện.</div>
@@ -322,22 +505,35 @@ function ConversationRow({
   name,
   status,
   active,
+  picked,
+  onPick,
   onClick,
 }: {
   conv: Conversation;
   name: string;
   status: Status;
   active: boolean;
+  picked: boolean | null;
+  onPick: () => void;
   onClick: () => void;
 }) {
   const parts: string[] = [];
   if (conv.imageCount) parts.push(`${conv.imageCount.toLocaleString()} ảnh`);
   if (conv.videoCount) parts.push(`${conv.videoCount.toLocaleString()} video`);
   if (conv.fileCount) parts.push(`${conv.fileCount.toLocaleString()} tệp`);
-  const f = conv.kind === "group" ? null : freqOf(conv);
+  const f = conv.kind === "group" || conv.kind === "deep" ? null : freqOf(conv);
 
   return (
     <div className={`conv-row${active ? " active" : ""}${status ? " st-" + status : ""}`} onClick={onClick}>
+      {picked !== null && (
+        <input
+          type="checkbox"
+          checked={picked}
+          onClick={(e) => e.stopPropagation()}
+          onChange={onPick}
+          style={{ width: 18, height: 18, flexShrink: 0 }}
+        />
+      )}
       <Avatar name={name} seed={conv.id} group={conv.kind === "group"} />
       <div className="conv-row-body">
         <div className="conv-row-top">
@@ -345,7 +541,13 @@ function ConversationRow({
           <span className="conv-size">{formatBytes(conv.totalSize)}</span>
         </div>
         <div className="conv-sub">
-          {conv.kind === "group" ? <span className="pill-tag">Nhóm</span> : <span className={`pill-tag f-${f}`}>{FREQ_LABEL[f!]}</span>}
+          {conv.kind === "deep" ? (
+            <span className="pill-tag">Ẩn</span>
+          ) : conv.kind === "group" ? (
+            <span className="pill-tag">Nhóm</span>
+          ) : (
+            <span className={`pill-tag f-${f}`}>{FREQ_LABEL[f!]}</span>
+          )}
           {status && <span className="pill-tag st">{STATUS_LABEL[status]}</span>}
           {parts.join(" · ")}
         </div>
@@ -370,14 +572,19 @@ function Timeline({
   status,
   onStatus,
   onRename,
-  onTrashChanged,
+  onKeep,
+  onDiscard,
+  onRestore,
 }: {
   conv: Conversation;
   status: Status;
   onStatus: (s: Status) => void;
   onRename: (name: string) => void;
-  onTrashChanged: () => void;
+  onKeep: () => void;
+  onDiscard: () => void;
+  onRestore: () => void;
 }) {
+  const deep = conv.kind === "deep";
   // All media metadata for the conversation, loaded once. Kind + time filters
   // then run entirely client-side, so switching filters is instant and the
   // year/month counts are always accurate.
@@ -495,7 +702,7 @@ function Timeline({
     const totalBytes = filtered.reduce((s, i) => s + i.size, 0);
     const ok = window.confirm(
       `Xuất ${filtered.length.toLocaleString()} mục (~${formatBytes(totalBytes)}) ` +
-        `ra thư mục Downloads/my-zalo-export/?\n\n` +
+        `ra thư mục Downloads/Kho-Zalo-luu/?\n\n` +
         `Ảnh, video và ghi âm sẽ được copy ra ngoài và sắp theo tháng. ` +
         `Dữ liệu gốc không bị thay đổi.`
     );
@@ -505,7 +712,7 @@ function Timeline({
     try {
       const paths = filtered.map((i) => i.path);
       const res = await api.exportMedia(paths, exportFolderName(), new Date().getTimezoneOffset());
-      if (res.exported > 0 && status !== "luu") {
+      if (res.exported > 0 && status !== "luu" && !deep) {
         await api.khoSetStatus(conv.id, "luu");
         onStatus("luu");
       }
@@ -518,45 +725,6 @@ function Timeline({
     } finally {
       setExporting(false);
     }
-  }
-
-  // Kho Zalo cũ: dời toàn bộ ảnh/video/tệp của cuộc trò chuyện này vào
-  // thư mục _cho-xoa (không xóa thật). Người dùng tự xóa _cho-xoa sau.
-  const [discarding, setDiscarding] = useState(false);
-  async function doDiscard() {
-    if (discarding) return;
-    const ok = window.confirm(
-      `Bỏ "${conv.name}"?\n\n` +
-        `Toàn bộ ảnh, video, tệp của cuộc trò chuyện này (~${formatBytes(conv.totalSize)}) ` +
-        `sẽ được dời vào thư mục _cho-xoa trong kho Zalo cũ.\n` +
-        `Chưa xóa thật — anh xem lại rồi tự xóa thư mục _cho-xoa sau.`
-    );
-    if (!ok) return;
-    setDiscarding(true);
-    try {
-      await api.discardConversation(conv.id);
-      onStatus("bo");
-      onTrashChanged();
-    } catch (e) {
-      setExportMsg(`❌ Không dời được: ${errMessage(e)}`);
-      setDiscarding(false);
-    }
-  }
-
-  async function doRestore() {
-    try {
-      await api.restoreConversation(conv.id);
-      onStatus("");
-      onTrashChanged();
-    } catch (e) {
-      setExportMsg(`❌ Không hoàn tác được: ${errMessage(e)}`);
-    }
-  }
-
-  async function toggleKeep() {
-    const next: Status = status === "giu" ? "" : "giu";
-    await api.khoSetStatus(conv.id, next);
-    onStatus(next);
   }
 
   async function doRename() {
@@ -588,25 +756,24 @@ function Timeline({
         >
           {exporting ? "Đang lưu…" : "⬇ Lưu kỷ niệm"}
         </button>
-        <button className="tl-export tl-ghost" onClick={doRename} title="Đặt tên (nhóm chưa có tên)">
-          ✏️ Đặt tên
-        </button>
-        <button className={`tl-export tl-keep${status === "giu" ? " on" : ""}`} onClick={toggleKeep}>
-          {status === "giu" ? "⭐ Đang giữ" : "☆ Giữ"}
-        </button>
-        {status === "bo" ? (
-          <button className="tl-export tl-ghost" onClick={doRestore}>
-            ↩ Hoàn tác Bỏ
-          </button>
-        ) : (
-          <button
-            className="tl-export tl-discard"
-            onClick={doDiscard}
-            disabled={discarding}
-            title="Dời toàn bộ media của cuộc trò chuyện này vào thư mục _cho-xoa"
-          >
-            {discarding ? "Đang dời…" : "🗑 Bỏ"}
-          </button>
+        {!deep && (
+          <>
+            <button className="tl-export tl-ghost" onClick={doRename} title="Đặt tên (nhóm chưa có tên)">
+              ✏️ Đặt tên
+            </button>
+            <button className={`tl-export tl-keep${status === "giu" ? " on" : ""}`} onClick={onKeep} title="Phím G">
+              {status === "giu" ? "⭐ Đang giữ" : "☆ Giữ"}
+            </button>
+            {status === "bo" ? (
+              <button className="tl-export tl-ghost" onClick={onRestore}>
+                ↩ Hoàn tác Bỏ
+              </button>
+            ) : (
+              <button className="tl-export tl-discard" onClick={onDiscard} title="Phím B — dời vào thư mục chờ xóa">
+                🗑 Bỏ
+              </button>
+            )}
+          </>
         )}
         <div className="tl-filters">
           {FILTERS.map((f) => {
@@ -716,7 +883,17 @@ function Timeline({
         </div>
       )}
 
-      {lightbox && <Lightbox item={lightbox} onClose={() => setLightbox(null)} />}
+      {lightbox && (
+        <Lightbox
+          item={lightbox}
+          onClose={() => setLightbox(null)}
+          onStep={(d) => {
+            const i = filtered.findIndex((x) => x.path === lightbox.path);
+            const n = filtered[i + d];
+            if (i >= 0 && n) setLightbox(n);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -805,31 +982,41 @@ function ImageThumb({ item, onOpen }: { item: MediaItem; onOpen: () => void }) {
   );
 }
 
-function Lightbox({ item, onClose }: { item: MediaItem; onClose: () => void }) {
+function Lightbox({
+  item,
+  onClose,
+  onStep,
+}: {
+  item: MediaItem;
+  onClose: () => void;
+  onStep: (d: number) => void;
+}) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "ArrowRight") onStep(1);
+      else if (e.key === "ArrowLeft") onStep(-1);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose, onStep]);
 
   return (
-    <div className="lightbox" onClick={onClose}>
+    <div className="lightbox kho-lightbox" onClick={onClose}>
       <button className="lightbox-close" onClick={onClose}>✕</button>
+      <button className="lightbox-nav prev" onClick={(e) => { e.stopPropagation(); onStep(-1); }}>‹</button>
+      <button className="lightbox-nav next" onClick={(e) => { e.stopPropagation(); onStep(1); }}>›</button>
       <div className="lightbox-body" onClick={(e) => e.stopPropagation()}>
         {item.kind === "video" ? (
-          // Reuse the tile's captured frame as the poster so the player shows
-          // the picture instead of black while the file buffers.
-          <video
-            src={assetUrl(item.path)}
-            poster={cachedThumbUrl(item.path)}
-            controls
-            autoPlay
-          />
+          <video key={item.path} src={assetUrl(item.path)} poster={cachedThumbUrl(item.path)} controls autoPlay />
         ) : (
           <img src={assetUrl(item.path)} alt={item.fileName} />
         )}
         <div className="lightbox-cap">
-          {item.fileName} · {formatBytes(item.size)}
+          {item.fileName} · {formatBytes(item.size)} · {clockTime(item.modified)} · phím ← → để chuyển
         </div>
       </div>
     </div>

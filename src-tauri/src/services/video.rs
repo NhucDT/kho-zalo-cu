@@ -59,7 +59,7 @@ fn ffmpeg_path() -> Option<&'static Path> {
             }
             if let Some(paths) = std::env::var_os("PATH") {
                 for dir in std::env::split_paths(&paths) {
-                    let candidate = dir.join("ffmpeg");
+                    let candidate = dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
                     if candidate.is_file() {
                         return Some(candidate);
                     }

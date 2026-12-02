@@ -81,6 +81,14 @@ export const api = {
   khoSetName: (conversationId: string, name: string) =>
     invoke<void>("kho_set_name", { conversationId, name }),
   khoTrashInfo: () => invoke<{ files: number; bytes: number; path: string }>("kho_trash_info"),
+  khoSync: () =>
+    invoke<{ copied: number; bytes: number; skipped: number; failed: number; sources: string[]; notes: string[] }>(
+      "kho_sync"
+    ),
+  khoDeepList: () => invoke<Conversation[]>("kho_deep_list"),
+  khoMeta: () => invoke<{ lastExport: number; lastSync: number }>("kho_meta"),
+  khoMarkExported: () => invoke<unknown>("kho_mark_exported"),
+  khoSchedule: (enable?: boolean) => invoke<boolean>("kho_schedule", { enable }),
   khoEmptyTrash: () => invoke<{ files: number; bytes: number; path: string }>("kho_empty_trash"),
 };
 

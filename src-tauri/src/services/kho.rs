@@ -115,3 +115,121 @@ pub fn empty_trash(root: &Path) -> AppResult<TrashInfo> {
     save_marks(root, &m)?;
     Ok(info)
 }
+
+// ---- Chép từ Zalo đang dùng, nhắc xuất dữ liệu, lịch chạy hằng ngày ---------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meta {
+    /// Lần cuối người dùng báo đã "Xuất dữ liệu" trong Zalo (unix giây).
+    #[serde(default)]
+    pub last_export: u64,
+    /// Lần chép gần nhất (unix giây) và kết quả.
+    #[serde(default)]
+    pub last_sync: u64,
+    #[serde(default)]
+    pub last_sync_result: Option<crate::reader::zalo::SyncSummary>,
+}
+
+fn meta_path(root: &Path) -> PathBuf {
+    root.join("_kho-zalo-cu-meta.json")
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn load_meta(root: &Path) -> Meta {
+    let mut m: Meta = std::fs::read(meta_path(root))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if m.last_export == 0 {
+        // Lần đầu: coi như vừa xuất (bản xuất 02/12/2026), nhắc lại sau 30 ngày.
+        m.last_export = now_secs();
+        let _ = save_meta(root, &m);
+    }
+    m
+}
+
+fn save_meta(root: &Path, m: &Meta) -> AppResult<()> {
+    let data = serde_json::to_vec_pretty(m).map_err(|e| crate::error::AppError::Io(e.to_string()))?;
+    std::fs::write(meta_path(root), data)?;
+    Ok(())
+}
+
+pub fn mark_exported(root: &Path) -> AppResult<Meta> {
+    let mut m = load_meta(root);
+    m.last_export = now_secs();
+    save_meta(root, &m)?;
+    Ok(m)
+}
+
+/// Chép ảnh/video/tệp mới từ Zalo đang dùng sang kho và ghi nhật ký.
+pub fn run_sync(root: &Path) -> crate::reader::zalo::SyncSummary {
+    let skip: std::collections::HashSet<String> = load_marks(root)
+        .into_iter()
+        .filter(|(_, m)| m.status == "bo" || m.status == "daxoa")
+        .map(|(id, _)| id)
+        .collect();
+    let sum = crate::reader::zalo::ZaloReader::sync(root, &skip);
+    let mut m = load_meta(root);
+    m.last_sync = now_secs();
+    m.last_sync_result = Some(sum.clone());
+    let _ = save_meta(root, &m);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("_kho-zalo-cu-nhatky.txt"))
+    {
+        let _ = writeln!(
+            f,
+            "{} chép {} tệp ({} byte), đã có {}, lỗi {}, nguồn {:?}, ghi chú {:?}",
+            m.last_sync, sum.copied, sum.bytes, sum.skipped, sum.failed, sum.sources, sum.notes
+        );
+    }
+    sum
+}
+
+const TASK_NAME: &str = "KhoZaloCu-ChepHangNgay";
+
+/// Lịch Windows (Task Scheduler) chạy `my-zalo.exe --chep` mỗi ngày.
+pub fn schedule_status() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        return std::process::Command::new("schtasks")
+            .args(["/Query", "/TN", TASK_NAME])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+pub fn schedule_set(enable: bool) -> AppResult<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("schtasks");
+        if enable {
+            let exe = std::env::current_exe()?;
+            cmd.args(["/Create", "/F", "/SC", "DAILY", "/ST", "12:15", "/TN", TASK_NAME, "/TR"])
+                .arg(format!("\"{}\" --chep", exe.display()));
+        } else {
+            cmd.args(["/Delete", "/F", "/TN", TASK_NAME]);
+        }
+        let out = cmd.creation_flags(0x0800_0000).output()?;
+        if !out.status.success() && enable {
+            return Err(crate::error::AppError::Io(String::from_utf8_lossy(&out.stderr).into_owned()));
+        }
+    }
+    let _ = enable;
+    Ok(schedule_status())
+}

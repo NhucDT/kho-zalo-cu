@@ -238,64 +238,300 @@ impl ZaloReader {
     /// databases are encrypted, but this cache is plain SQLite.
     fn contact_map(root: &Path) -> HashMap<String, Contact> {
         let mut map = HashMap::new();
-        let db = Self::storage_db(root);
+        // Kho trước (tên lúc đó), rồi Zalo đang dùng (bổ sung tên còn thiếu, nhất là nhóm).
+        Self::read_names(&Self::storage_db(root), &mut map);
+        for live in Self::live_roots(root) {
+            Self::read_names(&Self::storage_db(&live), &mut map);
+        }
+        map
+    }
+
+    fn read_names(db: &Path, map: &mut HashMap<String, Contact>) {
         if !db.exists() {
-            return map;
+            return;
         }
         let Ok(conn) = Connection::open_with_flags(
-            &db,
+            db,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ) else {
-            return map;
+            return;
         };
         let Ok(mut stmt) = conn.prepare("SELECT key, val FROM 'info-cache'") else {
-            return map;
+            return;
         };
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        });
-        let Ok(rows) = rows else {
-            return map;
+        let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
+            return;
         };
-        for row in rows.flatten() {
-            let (key, val) = row;
-            let (kind, id) = match key.split_once('_') {
-                Some(("0", id)) => ("direct", id.to_string()),
-                Some(("1", id)) => ("group", id.to_string()),
-                Some((p, id)) if p.chars().all(|c| c.is_ascii_digit()) => ("group", id.to_string()),
-                Some((p, id)) if p.starts_with('g') => ("group", id.to_string()),
-                _ => continue,
-            };
-            // Keep the first (person) entry if an id appears under several prefixes.
-            if map.contains_key(&id) {
+        for (key, val) in rows.flatten() {
+            let Some((prefix, rest)) = key.split_once('_') else { continue };
+            // Id có thể mang tiền tố "g" (nhóm) — bỏ đi để khớp tên thư mục.
+            let id = rest.trim_start_matches('g').to_string();
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) || map.contains_key(&id) {
                 continue;
             }
-            let parsed: Value = match serde_json::from_str(&val) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let name = parsed
-                .get("zName")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&id)
-                .to_string();
+            let kind = if prefix == "0" && !rest.starts_with('g') { "direct" } else { "group" };
+            let Ok(parsed) = serde_json::from_str::<Value>(&val) else { continue };
+            let name = ["zName", "name", "displayName", "dName"]
+                .iter()
+                .find_map(|k| parsed.get(*k).and_then(|v| v.as_str()))
+                .filter(|n| !n.trim().is_empty());
+            let Some(name) = name else { continue };
             let avatar_url = parsed
                 .get("avatar")
                 .and_then(|v| v.as_str())
                 .filter(|s| s.starts_with("http"))
                 .map(|s| s.to_string());
-            map.insert(
-                id.clone(),
-                Contact {
-                    id,
-                    kind: kind.to_string(),
-                    name,
-                    avatar_url,
-                },
-            );
+            map.insert(id.clone(), Contact { id, kind: kind.to_string(), name: name.to_string(), avatar_url });
         }
-        map
     }
+
+    /// Thư mục dữ liệu của Zalo PC đang dùng (khác kho), chỉ để đọc.
+    pub fn live_roots(kho: &Path) -> Vec<PathBuf> {
+        let kho_c = kho.canonicalize().unwrap_or_else(|_| kho.to_path_buf());
+        let mut cands: Vec<PathBuf> = Vec::new();
+        if let Some(p) = std::env::var_os("KHOZALO_LIVE") {
+            cands.push(PathBuf::from(p));
+        }
+        for var in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(v) = std::env::var_os(var) {
+                cands.push(PathBuf::from(&v).join("ZaloData"));
+            }
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        for c in cands {
+            let Ok(cc) = c.canonicalize() else { continue };
+            if cc != kho_c && cc.join("media").is_dir() && !out.contains(&cc) {
+                out.push(cc);
+            }
+        }
+        out
+    }
+
+    /// Chép thêm ảnh/video/tệp mới từ Zalo đang dùng sang kho. Chỉ chép thêm:
+    /// không xóa, không ghi gì vào thư mục Zalo. Bỏ qua cuộc trò chuyện đã Bỏ.
+    pub fn sync(kho: &Path, skip: &std::collections::HashSet<String>) -> SyncSummary {
+        let mut sum = SyncSummary::default();
+        let now = std::time::SystemTime::now();
+        for live in Self::live_roots(kho) {
+            sum.sources.push(live.to_string_lossy().into_owned());
+            if !Self::is_pc_layout(&live) {
+                sum.notes.push(format!("Không nhận ra cấu trúc: {} [{}]", live.display(), describe(&live.join("media"), 2)));
+                continue;
+            }
+            let Ok(accts) = std::fs::read_dir(Self::media_dir(&live)) else { continue };
+            for acct in accts.flatten() {
+                let acct_name = acct.file_name().to_string_lossy().into_owned();
+                let zd = acct.path().join("ZaloDownloads");
+                if !zd.is_dir() {
+                    continue;
+                }
+                for kind in Self::PC_KINDS {
+                    let Ok(convs) = std::fs::read_dir(zd.join(kind)) else { continue };
+                    for conv in convs.flatten() {
+                        let conv_name = conv.file_name().to_string_lossy().into_owned();
+                        if !conv.path().is_dir() || skip.contains(&format!("{acct_name}-{conv_name}")) {
+                            continue;
+                        }
+                        let dest_dir = Self::media_dir(kho)
+                            .join(&acct_name)
+                            .join("ZaloDownloads")
+                            .join(kind)
+                            .join(&conv_name);
+                        for e in walkdir::WalkDir::new(conv.path()).follow_links(false).into_iter().flatten() {
+                            if !e.file_type().is_file() {
+                                continue;
+                            }
+                            let Ok(md) = e.metadata() else { continue };
+                            // Tệp vừa ghi (đang tải dở) thì để lần sau.
+                            if let Ok(m) = md.modified() {
+                                if now.duration_since(m).map(|d| d.as_secs() < 120).unwrap_or(true) {
+                                    continue;
+                                }
+                            }
+                            let Ok(rel) = e.path().strip_prefix(conv.path()) else { continue };
+                            let dest = dest_dir.join(rel);
+                            if let Ok(dm) = std::fs::metadata(&dest) {
+                                if dm.len() == md.len() {
+                                    sum.skipped += 1;
+                                    continue;
+                                }
+                            }
+                            match copy_keep_time(e.path(), &dest, &md) {
+                                Ok(()) => {
+                                    sum.copied += 1;
+                                    sum.bytes += md.len();
+                                }
+                                Err(err) => {
+                                    sum.failed += 1;
+                                    if sum.notes.len() < 5 {
+                                        sum.notes.push(format!("{}: {err}", e.path().display()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sum
+    }
+
+    /// "Lục sâu": các thư mục Zalo không hiện ra (bộ đệm, ảnh thu nhỏ, tệp tạm…)
+    /// trong kho và trong Zalo đang dùng. Mỗi thư mục là một mục giả.
+    pub fn deep_list(kho: &Path) -> Vec<Conversation> {
+        let mut out = Vec::new();
+        let mut roots = vec![kho.to_path_buf()];
+        roots.extend(Self::live_roots(kho));
+        for (ri, root) in roots.iter().enumerate() {
+            let label = if ri == 0 { "Kho" } else { "Zalo đang dùng" };
+            let Ok(top) = std::fs::read_dir(Self::media_dir(root)) else { continue };
+            for ent in top.flatten() {
+                if !ent.path().is_dir() {
+                    continue;
+                }
+                let n1 = ent.file_name().to_string_lossy().into_owned();
+                let zd = ent.path().join("ZaloDownloads");
+                let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+                if zd.is_dir() {
+                    if let Ok(rd) = std::fs::read_dir(&zd) {
+                        for sub in rd.flatten() {
+                            let n2 = sub.file_name().to_string_lossy().into_owned();
+                            if sub.path().is_dir() && !Self::PC_KINDS.contains(&n2.as_str()) {
+                                dirs.push((format!("{n1}/ZaloDownloads/{n2}"), sub.path()));
+                            }
+                        }
+                    }
+                } else if n1 != "sticker" {
+                    dirs.push((n1.clone(), ent.path()));
+                }
+                for (rel, dir) in dirs {
+                    let (mut files, mut size, mut first, mut last) = (0u32, 0u64, None::<u64>, None::<u64>);
+                    for e in walkdir::WalkDir::new(&dir).follow_links(false).into_iter().flatten() {
+                        if !e.file_type().is_file() {
+                            continue;
+                        }
+                        let Ok(md) = e.metadata() else { continue };
+                        files += 1;
+                        size += md.len();
+                        let t = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+                        last = last.max(t);
+                        first = match (first, t) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+                    }
+                    if files == 0 {
+                        continue;
+                    }
+                    let short = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                    out.push(Conversation {
+                        id: format!("sau|{ri}|{rel}"),
+                        kind: "deep".into(),
+                        name: format!("{label} · {short}"),
+                        avatar_url: None,
+                        image_count: 0,
+                        video_count: 0,
+                        voice_count: 0,
+                        file_count: files,
+                        total_size: size,
+                        first_activity: first,
+                        last_activity: last,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| b.total_size.cmp(&a.total_size));
+        out
+    }
+
+    /// Nội dung một thư mục "lục sâu": nhận dạng theo nội dung tệp, không theo tên.
+    fn deep_media(kho: &Path, id: &str, kinds: &[String]) -> AppResult<Vec<MediaItem>> {
+        let mut parts = id.splitn(3, '|');
+        let (_, ri, rel) = (parts.next(), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let mut roots = vec![kho.to_path_buf()];
+        roots.extend(Self::live_roots(kho));
+        let Some(root) = ri.parse::<usize>().ok().and_then(|i| roots.get(i)) else { return Ok(Vec::new()) };
+        if rel.is_empty() || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', ':'])) {
+            return Ok(Vec::new());
+        }
+        let dir = rel.split('/').fold(Self::media_dir(root), |p, seg| p.join(seg));
+        let mut items = Vec::new();
+        for e in walkdir::WalkDir::new(&dir).follow_links(false).into_iter().flatten() {
+            if !e.file_type().is_file() {
+                continue;
+            }
+            let Ok(md) = e.metadata() else { continue };
+            if md.len() < 512 {
+                continue;
+            }
+            let mime = crate::services::sniff::mime(e.path());
+            let kind = if mime.starts_with("image/") {
+                "image"
+            } else if mime.starts_with("video/") {
+                "video"
+            } else if mime.starts_with("audio/") {
+                "voice"
+            } else if mime == "application/octet-stream" {
+                continue; // không nhận ra — bỏ qua cho đỡ rác
+            } else {
+                "file"
+            };
+            if !kinds.is_empty() && !kinds.iter().any(|k| k == kind) {
+                continue;
+            }
+            let ext = crate::services::sniff::ext(e.path());
+            items.push(MediaItem {
+                path: e.path().to_string_lossy().into_owned(),
+                file_name: e.file_name().to_string_lossy().into_owned(),
+                kind: kind.to_string(),
+                size: md.len(),
+                modified: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+                extension: if ext == "bin" { None } else { Some(ext.to_string()) },
+            });
+        }
+        items.sort_by(|a, b| b.modified.cmp(&a.modified));
+        Ok(items)
+    }
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSummary {
+    pub copied: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub failed: u64,
+    pub sources: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+fn copy_keep_time(src: &Path, dest: &Path, md: &std::fs::Metadata) -> std::io::Result<()> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".dangchep");
+    let tmp = PathBuf::from(tmp);
+    std::fs::copy(src, &tmp)?;
+    if let Ok(m) = md.modified() {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&tmp) {
+            let _ = f.set_modified(m);
+        }
+    }
+    std::fs::rename(&tmp, dest)
+}
+
+/// Tên thư mục con tới `depth` cấp — để ghi nhật ký khi gặp cấu trúc lạ.
+fn describe(dir: &Path, depth: usize) -> String {
+    let mut names = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten().take(12) {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if depth > 1 && e.path().is_dir() {
+                names.push(format!("{n}({})", describe(&e.path(), depth - 1)));
+            } else {
+                names.push(n);
+            }
+        }
+    }
+    names.join(",")
 }
 
 fn home() -> Option<PathBuf> {
@@ -491,6 +727,9 @@ impl ZaloReader {
         conversation_id: &str,
         kinds: &[String],
     ) -> AppResult<Vec<MediaItem>> {
+        if conversation_id.starts_with("sau|") {
+            return Self::deep_media(root, conversation_id, kinds);
+        }
         if Self::is_pc_layout(root) {
             let mut items = Vec::new();
             for d in Self::pc_conv_dirs(root, conversation_id) {
@@ -574,5 +813,48 @@ mod pc_tests {
         assert!(root.join("_cho-xoa/1507/ZaloDownloads/picture/5751_group/a.jpg").exists());
         assert_eq!(ZaloReader.list_conversations(&root).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    fn sync_copies_only_new_and_deep_lists_hidden() {
+        let base = std::env::temp_dir().join(format!("khozalo-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let kho = base.join("kho");
+        let live = base.join("live");
+        let jpg = [0xFFu8, 0xD8, 0xFF, 0xE0].repeat(300);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let put = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, &jpg).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        };
+        put(kho.join("media/15/ZaloDownloads/picture/77/a.jpg"));
+        put(live.join("media/15/ZaloDownloads/picture/77/a.jpg"));
+        put(live.join("media/15/ZaloDownloads/picture/77/b.jpg"));
+        put(live.join("media/15/ZaloDownloads/picture/99_group/c.jpg"));
+        put(live.join("media/15/ZaloDownloads/Cache/x"));
+        std::env::set_var("KHOZALO_LIVE", &live);
+
+        let mut skip = std::collections::HashSet::new();
+        skip.insert("15-99_group".to_string());
+        let s = ZaloReader::sync(&kho, &skip);
+        assert_eq!((s.copied, s.skipped, s.failed), (1, 1, 0), "{s:?}");
+        assert!(kho.join("media/15/ZaloDownloads/picture/77/b.jpg").exists());
+        assert!(!kho.join("media/15/ZaloDownloads/picture/99_group").exists());
+        assert_eq!(ZaloReader::sync(&kho, &skip).copied, 0);
+
+        let deep = ZaloReader::deep_list(&kho);
+        let d = deep.iter().find(|c| c.id == "sau|1|15/ZaloDownloads/Cache").expect("cache listed");
+        let items = ZaloReader.conversation_all_media(&kho, &d.id, &[]).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "image");
+        assert!(ZaloReader.conversation_all_media(&kho, "sau|1|../..", &[]).unwrap().is_empty());
+        std::env::remove_var("KHOZALO_LIVE");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

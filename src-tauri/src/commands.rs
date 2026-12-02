@@ -81,6 +81,9 @@ pub async fn select_source(id: String, state: State<'_, AppState>) -> AppResult<
 
     match &info.root {
         Some(root) => {
+            if id == "zalo" {
+                state.set_extras(reader::zalo::ZaloReader::live_roots(std::path::Path::new(root)));
+            }
             state.set_current(id, PathBuf::from(root));
             Ok(info)
         }
@@ -387,4 +390,41 @@ pub async fn kho_trash_info(state: State<'_, AppState>) -> AppResult<kho::TrashI
 pub async fn kho_empty_trash(state: State<'_, AppState>) -> AppResult<kho::TrashInfo> {
     let root = zalo_root(&state)?;
     blocking(move || kho::empty_trash(&root)).await
+}
+
+// ---- Kho Zalo cũ: Zalo đang dùng ---------------------------------------------
+
+/// Chép thêm ảnh/video/tệp mới từ Zalo đang dùng sang kho (chỉ chép thêm).
+#[tauri::command]
+pub async fn kho_sync(state: State<'_, AppState>) -> AppResult<reader::zalo::SyncSummary> {
+    let root = zalo_root(&state)?;
+    blocking(move || Ok(kho::run_sync(&root))).await
+}
+
+/// Các thư mục ẩn (bộ đệm, ảnh thu nhỏ, tệp tạm) của kho và Zalo đang dùng.
+#[tauri::command]
+pub async fn kho_deep_list(state: State<'_, AppState>) -> AppResult<Vec<Conversation>> {
+    let root = zalo_root(&state)?;
+    blocking(move || Ok(reader::zalo::ZaloReader::deep_list(&root))).await
+}
+
+#[tauri::command]
+pub async fn kho_meta(state: State<'_, AppState>) -> AppResult<kho::Meta> {
+    let root = zalo_root(&state)?;
+    blocking(move || Ok(kho::load_meta(&root))).await
+}
+
+#[tauri::command]
+pub async fn kho_mark_exported(state: State<'_, AppState>) -> AppResult<kho::Meta> {
+    let root = zalo_root(&state)?;
+    blocking(move || kho::mark_exported(&root)).await
+}
+
+#[tauri::command]
+pub async fn kho_schedule(enable: Option<bool>) -> AppResult<bool> {
+    blocking(move || match enable {
+        Some(e) => kho::schedule_set(e),
+        None => Ok(kho::schedule_status()),
+    })
+    .await
 }

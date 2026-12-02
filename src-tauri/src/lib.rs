@@ -24,6 +24,16 @@ pub mod testkit {
     pub use crate::services::{binary, database, exporter, metadata, scanner, sniff, transcode, video};
 }
 
+/// Chạy không giao diện (`my-zalo.exe --chep`, do lịch Windows gọi mỗi ngày):
+/// chép ảnh/video/tệp mới từ Zalo đang dùng sang kho rồi thoát.
+pub fn chep_headless() {
+    use reader::ChatReader;
+    let reader = reader::zalo::ZaloReader;
+    if let Some(root) = reader.candidate_roots().into_iter().find(|p| p.is_dir()) {
+        services::kho::run_sync(&root);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -65,6 +75,11 @@ pub fn run() {
             commands::kho_set_name,
             commands::kho_trash_info,
             commands::kho_empty_trash,
+            commands::kho_sync,
+            commands::kho_deep_list,
+            commands::kho_meta,
+            commands::kho_mark_exported,
+            commands::kho_schedule,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
