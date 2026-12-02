@@ -18,8 +18,14 @@ export default function App() {
   useEffect(() => {
     api
       .listSources()
-      .then(setSources)
+      .then((list) => {
+        setSources(list);
+        // Chỉ có một nguồn (Zalo): mở thẳng, không cần màn hình chọn.
+        const z = list.find((s) => s.id === "zalo" && s.installed);
+        if (z) choose(z.id);
+      })
       .catch((e) => setError(errMessage(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const choose = useCallback(async (id: string) => {
@@ -37,9 +43,9 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-badge">RO</span>
-          my-zalo
-          <span className="brand-sub">trình khám phá dữ liệu cục bộ · chỉ đọc</span>
+          <span className="brand-badge">Z</span>
+          Kho Zalo cũ
+          <span className="brand-sub">{active?.root ? active.root.replace(/^\\\\\?\\/, "") : "xem, giữ, dọn ảnh và video Zalo cũ"}</span>
         </div>
         {active?.root && (
           <div className="topbar-tabs">

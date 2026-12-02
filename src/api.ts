@@ -56,7 +56,7 @@ export const api = {
 
   // Chat
   listContacts: () => invoke<Contact[]>("list_contacts"),
-  listConversations: () => invoke<Conversation[]>("list_conversations"),
+  listConversations: (refresh = false) => invoke<Conversation[]>("list_conversations", { refresh }),
   conversationMedia: (
     conversationId: string,
     kinds?: string[],
@@ -73,6 +73,15 @@ export const api = {
   // Kho Zalo cũ: dời media của một cuộc trò chuyện vào thư mục _cho-xoa
   discardConversation: (conversationId: string) =>
     invoke<number>("discard_conversation", { conversationId }),
+  restoreConversation: (conversationId: string) =>
+    invoke<number>("restore_conversation", { conversationId }),
+  khoMarks: () => invoke<Record<string, { status: string; name: string }>>("kho_marks"),
+  khoSetStatus: (conversationId: string, status: string) =>
+    invoke<void>("kho_set_status", { conversationId, status }),
+  khoSetName: (conversationId: string, name: string) =>
+    invoke<void>("kho_set_name", { conversationId, name }),
+  khoTrashInfo: () => invoke<{ files: number; bytes: number; path: string }>("kho_trash_info"),
+  khoEmptyTrash: () => invoke<{ files: number; bytes: number; path: string }>("kho_empty_trash"),
 };
 
 /**

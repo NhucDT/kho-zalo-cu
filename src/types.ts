@@ -148,6 +148,7 @@ export interface Conversation {
   voiceCount: number;
   fileCount: number;
   totalSize: number;
+  firstActivity: number | null;
   lastActivity: number | null;
 }
 

@@ -1,12 +1,12 @@
 :root {
-  --bg: #0f1116;
-  --bg-elev: #171a21;
-  --bg-elev2: #1e222b;
-  --border: #2a2f3a;
-  --text: #e6e9ef;
-  --text-dim: #99a1b3;
-  --accent: #3b82f6;
-  --accent-dim: #1d4ed8;
+  --bg: #f4f6f9;
+  --bg-elev: #ffffff;
+  --bg-elev2: #eef2f7;
+  --border: #dde3ea;
+  --text: #1c2430;
+  --text-dim: #66707f;
+  --accent: #0068ff;
+  --accent-dim: #dbe9ff;
   --ok: #22c55e;
   --warn: #f59e0b;
   --danger: #ef4444;
@@ -24,7 +24,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -223,7 +223,7 @@ body {
   max-height: 60vh;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: repeating-conic-gradient(#222 0% 25%, #2a2a2a 0% 50%) 50% / 20px 20px;
+  background: repeating-conic-gradient(#e9edf2 0% 25%, #f6f8fa 0% 50%) 50% / 20px 20px;
 }
 
 /* Warn / tags */
@@ -454,7 +454,7 @@ body {
   gap: 10px;
   padding: 10px 12px;
   cursor: pointer;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--border);
   align-items: center;
 }
 .conv-row:hover { background: var(--bg-elev2); }
@@ -552,7 +552,7 @@ body {
   border-radius: 10px;
   padding: 10px 16px;
   font-size: 12px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.15);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -855,3 +855,48 @@ body {
 .lightbox-cap { color: rgba(255, 255, 255, 0.7); font-size: 12px; }
 
 .tl-discard { background: #c0392b; border-color: #c0392b; color: #fff; }
+
+/* ---- Kho Zalo cũ ---- */
+.conv-list { width: 360px; }
+.conv-row.active { background: var(--accent-dim); }
+.conv-row.st-bo { opacity: 0.6; }
+.conv-name { font-weight: 600; }
+.conv-size { color: var(--accent); font-weight: 600; font-size: 12px; flex-shrink: 0; }
+.conv-dates { color: var(--text-dim); font-size: 11px; margin-top: 2px; }
+.pill-tag.st { background: #fff4d6; color: #8a5a00; }
+.pill-tag.f-nhieu { background: #ffe2e2; color: #b42318; }
+.pill-tag.f-vua { background: #e3f0ff; color: #0b57d0; }
+.pill-tag.f-it { background: #eef1f4; color: #66707f; }
+.conv-search { display: flex; gap: 6px; }
+.conv-search input { flex: 1; min-width: 0; }
+.conv-search select {
+  background: var(--bg-elev); border: 1px solid var(--border); color: var(--text);
+  border-radius: 8px; padding: 6px; font-size: 12px; max-width: 150px;
+}
+.kho-summary { padding: 12px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
+.kho-sum-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.kho-sum-row.small { color: var(--text-dim); font-size: 12px; margin: 6px 0 8px; }
+.kho-progress { height: 6px; background: var(--bg-elev2); border-radius: 99px; margin-top: 8px; overflow: hidden; }
+.kho-progress > div { height: 100%; background: var(--ok); }
+.kho-btn {
+  border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg-elev2); color: var(--text);
+}
+.kho-btn.ghost { background: transparent; }
+.kho-btn.danger { background: #fdecec; border-color: #f3b4b4; color: #b42318; font-weight: 600; }
+.kho-btn.full { width: 100%; }
+.kho-btn:disabled { opacity: 0.6; cursor: default; }
+.kho-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.kho-chips.sub { background: var(--bg-elev2); }
+.kho-chips button {
+  border: 1px solid var(--border); background: var(--bg-elev); color: var(--text);
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.kho-chips button span { color: var(--text-dim); margin-left: 2px; }
+.kho-chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.kho-chips button.on span { color: rgba(255,255,255,0.8); }
+.tl-ghost { background: var(--bg-elev); border-color: var(--border); color: var(--text); font-weight: 500; }
+.tl-keep { background: #fff4d6; border-color: #f5c86a; color: #8a5a00; }
+.tl-keep.on { background: #f5b301; border-color: #f5b301; color: #fff; }
+.tl-note.warn { background: #fdecec; border-color: #f3b4b4; color: #b42318; }
+.tl-export { color: #fff; }

@@ -59,6 +59,12 @@ pub fn run() {
             commands::conversation_all_media,
             commands::export_media,
             commands::discard_conversation,
+            commands::restore_conversation,
+            commands::kho_marks,
+            commands::kho_set_status,
+            commands::kho_set_name,
+            commands::kho_trash_info,
+            commands::kho_empty_trash,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

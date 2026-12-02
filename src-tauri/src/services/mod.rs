@@ -3,6 +3,7 @@
 //! validation and async offloading.
 
 pub mod binary;
+pub mod kho;
 pub mod classify;
 pub mod database;
 pub mod diskcache;

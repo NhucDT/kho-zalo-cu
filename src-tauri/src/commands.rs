@@ -14,7 +14,7 @@ use tauri::{Manager, State};
 
 use crate::error::{AppError, AppResult};
 use crate::reader::{self, Contact, Conversation, MediaItem, MediaPage, SourceInfo};
-use crate::services::{binary, database, exporter, media, metadata, scanner, video};
+use crate::services::{kho, binary, database, exporter, media, metadata, scanner, video};
 use crate::state::AppState;
 
 /// Resolve the currently-selected source's reader + root, or error.
@@ -240,11 +240,27 @@ pub async fn list_contacts(state: State<'_, AppState>) -> AppResult<Vec<Contact>
     blocking(move || reader.load_contacts(&root)).await
 }
 
-/// Conversations that have local media, newest activity first.
+/// Conversations that have local media. Served from the on-disk cache when
+/// available (instant start); `refresh: true` rescans the disk and updates it.
 #[tauri::command]
-pub async fn list_conversations(state: State<'_, AppState>) -> AppResult<Vec<Conversation>> {
+pub async fn list_conversations<R: tauri::Runtime>(
+    refresh: Option<bool>,
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Conversation>> {
     let (reader, root) = active_source(&state)?;
-    blocking(move || reader.list_conversations(&root)).await
+    let cache = cache_root(&app)?;
+    blocking(move || {
+        if !refresh.unwrap_or(false) {
+            if let Some(list) = kho::read_cache(&cache, &root) {
+                return Ok(list);
+            }
+        }
+        let list = reader.list_conversations(&root)?;
+        kho::write_cache(&cache, &root, &list);
+        Ok(list)
+    })
+    .await
 }
 
 /// A page of a conversation's media timeline (newest first).
@@ -311,5 +327,64 @@ pub async fn discard_conversation(
         return Err(AppError::Unsupported("chỉ áp dụng cho Zalo".into()));
     }
     let root = current.root;
-    blocking(move || reader::zalo::ZaloReader::discard(&root, &conversation_id)).await
+    blocking(move || {
+        let n = reader::zalo::ZaloReader::discard(&root, &conversation_id)?;
+        kho::set_status(&root, &conversation_id, "bo")?;
+        Ok(n)
+    })
+    .await
+}
+
+fn zalo_root(state: &AppState) -> AppResult<PathBuf> {
+    let current = state.current().ok_or(AppError::NoSource)?;
+    if current.id != "zalo" {
+        return Err(AppError::Unsupported("chỉ áp dụng cho Zalo".into()));
+    }
+    Ok(current.root)
+}
+
+/// Trả một cuộc trò chuyện đã Bỏ về chỗ cũ (khi chưa dọn bộ nhớ).
+#[tauri::command]
+pub async fn restore_conversation(conversation_id: String, state: State<'_, AppState>) -> AppResult<u32> {
+    let root = zalo_root(&state)?;
+    blocking(move || {
+        let n = reader::zalo::ZaloReader::restore(&root, &conversation_id)?;
+        kho::set_status(&root, &conversation_id, "")?;
+        Ok(n)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn kho_marks(state: State<'_, AppState>) -> AppResult<std::collections::HashMap<String, kho::Mark>> {
+    let root = zalo_root(&state)?;
+    blocking(move || Ok(kho::load_marks(&root))).await
+}
+
+#[tauri::command]
+pub async fn kho_set_status(conversation_id: String, status: String, state: State<'_, AppState>) -> AppResult<()> {
+    let root = zalo_root(&state)?;
+    if !["", "giu", "luu", "bo", "daxoa"].contains(&status.as_str()) {
+        return Err(AppError::Unsupported(status));
+    }
+    blocking(move || kho::set_status(&root, &conversation_id, &status)).await
+}
+
+#[tauri::command]
+pub async fn kho_set_name(conversation_id: String, name: String, state: State<'_, AppState>) -> AppResult<()> {
+    let root = zalo_root(&state)?;
+    blocking(move || kho::set_name(&root, &conversation_id, &name)).await
+}
+
+#[tauri::command]
+pub async fn kho_trash_info(state: State<'_, AppState>) -> AppResult<kho::TrashInfo> {
+    let root = zalo_root(&state)?;
+    blocking(move || Ok(kho::trash_info(&root))).await
+}
+
+/// Xóa hẳn mọi thứ trong `_cho-xoa` (không khôi phục được).
+#[tauri::command]
+pub async fn kho_empty_trash(state: State<'_, AppState>) -> AppResult<kho::TrashInfo> {
+    let root = zalo_root(&state)?;
+    blocking(move || kho::empty_trash(&root)).await
 }

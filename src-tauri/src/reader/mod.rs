@@ -47,7 +47,7 @@ pub struct Contact {
 }
 
 /// A conversation the user has media/history for on this machine.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     pub id: String,
@@ -60,6 +60,9 @@ pub struct Conversation {
     pub voice_count: u32,
     pub file_count: u32,
     pub total_size: u64,
+    /// Oldest media mtime (unix seconds) — with `last_activity` gives the span.
+    #[serde(default)]
+    pub first_activity: Option<u64>,
     /// Most recent media mtime (unix seconds) — approximates last activity.
     pub last_activity: Option<u64>,
 }
@@ -115,7 +118,7 @@ pub struct MediaPage {
 /// `None` means "not media": the item never reaches a timeline. The smoke
 /// example asserts nothing image- or video-shaped ever ends up here.
 pub fn classify_media(path: &Path) -> Option<MediaKind> {
-    let hint = path.to_string_lossy().to_ascii_lowercase();
+    let hint = path.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -313,7 +316,6 @@ pub trait ChatReader: Send + Sync {
 pub fn registry() -> Vec<Box<dyn ChatReader>> {
     vec![
         Box::new(zalo::ZaloReader),
-        Box::new(telegram::TelegramReader),
     ]
 }
 

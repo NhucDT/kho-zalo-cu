@@ -213,6 +213,7 @@ impl super::ChatReader for TelegramReader {
                 voice_count: voices,
                 file_count: 0,
                 total_size,
+                first_activity: None,
                 last_activity,
             });
         }

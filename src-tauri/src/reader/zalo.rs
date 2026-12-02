@@ -64,7 +64,9 @@ impl ZaloReader {
 
     fn pc_list(root: &Path) -> AppResult<Vec<Conversation>> {
         let contacts = Self::contact_map(root);
-        let mut by_id: HashMap<String, Vec<PathBuf>> = HashMap::new();
+
+        // (account, kind, conv folder) — every leaf to walk.
+        let mut jobs: Vec<(String, &'static str, PathBuf)> = Vec::new();
         for acct in std::fs::read_dir(Self::media_dir(root))?.flatten() {
             let acct_name = acct.file_name().to_string_lossy().into_owned();
             let zd = acct.path().join("ZaloDownloads");
@@ -74,39 +76,94 @@ impl ZaloReader {
             for kind in Self::PC_KINDS {
                 let Ok(rd) = std::fs::read_dir(zd.join(kind)) else { continue };
                 for conv in rd.flatten() {
-                    if !conv.path().is_dir() {
-                        continue;
+                    if conv.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        jobs.push((acct_name.clone(), kind, conv.path()));
                     }
-                    let conv_name = conv.file_name().to_string_lossy().into_owned();
-                    by_id
-                        .entry(format!("{acct_name}-{conv_name}"))
-                        .or_default()
-                        .push(conv.path());
                 }
             }
         }
+
+        #[derive(Default, Clone)]
+        struct Acc {
+            images: u32,
+            videos: u32,
+            voices: u32,
+            files: u32,
+            size: u64,
+            first: Option<u64>,
+            last: Option<u64>,
+        }
+
+        // Fast walk: the kind comes from the folder (picture/video/file/voice),
+        // size and mtime from directory metadata — no file is opened. Spread
+        // over a few threads; the disk is the bottleneck, not the CPU.
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+        let chunk = jobs.len().div_ceil(threads.max(1)).max(1);
+        let partials: Vec<HashMap<String, Acc>> = std::thread::scope(|sc| {
+            let handles: Vec<_> = jobs
+                .chunks(chunk)
+                .map(|part| {
+                    sc.spawn(move || {
+                        let mut map: HashMap<String, Acc> = HashMap::new();
+                        for (acct, kind, dir) in part {
+                            let conv = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let acc = map.entry(format!("{acct}-{conv}")).or_default();
+                            for e in walkdir::WalkDir::new(dir).follow_links(false).into_iter().flatten() {
+                                if !e.file_type().is_file() {
+                                    continue;
+                                }
+                                let name = e.file_name().to_string_lossy();
+                                if name.starts_with('.') {
+                                    continue;
+                                }
+                                let Ok(md) = e.metadata() else { continue };
+                                acc.size += md.len();
+                                let t = md
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs());
+                                acc.last = acc.last.max(t);
+                                acc.first = match (acc.first, t) {
+                                    (Some(a), Some(b)) => Some(a.min(b)),
+                                    (a, b) => a.or(b),
+                                };
+                                match *kind {
+                                    "picture" => acc.images += 1,
+                                    "video" => acc.videos += 1,
+                                    "voice" => acc.voices += 1,
+                                    _ => acc.files += 1,
+                                }
+                            }
+                        }
+                        map
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        });
+
+        let mut merged: HashMap<String, Acc> = HashMap::new();
+        for part in partials {
+            for (id, a) in part {
+                let m = merged.entry(id).or_default();
+                m.images += a.images;
+                m.videos += a.videos;
+                m.voices += a.voices;
+                m.files += a.files;
+                m.size += a.size;
+                m.last = m.last.max(a.last);
+                m.first = match (m.first, a.first) {
+                    (Some(x), Some(y)) => Some(x.min(y)),
+                    (x, y) => x.or(y),
+                };
+            }
+        }
+
         let mut out = Vec::new();
-        for (id, dirs) in by_id {
-            let mut items = Vec::new();
-            for d in &dirs {
-                items.extend(collect_media(d)?);
-            }
-            if items.is_empty() {
+        for (id, a) in merged {
+            if a.size == 0 && a.images + a.videos + a.voices + a.files == 0 {
                 continue;
-            }
-            let (mut images, mut videos, mut voices, mut files) = (0, 0, 0, 0);
-            let mut total_size = 0u64;
-            let mut last_activity = None;
-            for it in &items {
-                match it.kind.as_str() {
-                    "image" => images += 1,
-                    "video" => videos += 1,
-                    "voice" => voices += 1,
-                    "file" => files += 1,
-                    _ => {}
-                }
-                total_size += it.size;
-                last_activity = last_activity.max(it.modified);
             }
             let conv = id.split_once('-').map(|(_, c)| c).unwrap_or(&id);
             let is_group = conv.ends_with("_group");
@@ -117,20 +174,44 @@ impl ZaloReader {
             });
             out.push(Conversation {
                 id: id.clone(),
-                kind: if is_group { "group".into() } else { contact.map(|c| c.kind.clone()).unwrap_or_else(|| "direct".into()) },
+                kind: if is_group { "group".into() } else { "direct".into() },
                 name,
                 avatar_url: contact.and_then(|c| c.avatar_url.clone()),
-                image_count: images,
-                video_count: videos,
-                voice_count: voices,
-                file_count: files,
-                total_size,
-                last_activity,
+                image_count: a.images,
+                video_count: a.videos,
+                voice_count: a.voices,
+                file_count: a.files,
+                total_size: a.size,
+                first_activity: a.first,
+                last_activity: a.last,
             });
         }
         // Biggest first: what matters for cleaning up the disk.
         out.sort_by(|a, b| b.total_size.cmp(&a.total_size));
         Ok(out)
+    }
+
+    /// Move a conversation's folders back out of `_cho-xoa` (undo of discard).
+    pub fn restore(root: &Path, id: &str) -> AppResult<u32> {
+        let Some((acct, conv)) = id.split_once('-') else { return Ok(0) };
+        let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok(acct) || !ok(conv) {
+            return Ok(0);
+        }
+        let mut moved = 0;
+        for k in Self::PC_KINDS {
+            let rel = Path::new(acct).join("ZaloDownloads").join(k).join(conv);
+            let src = root.join("_cho-xoa").join(&rel);
+            if src.is_dir() {
+                let dest = Self::media_dir(root).join(&rel);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::rename(&src, &dest)?;
+                moved += 1;
+            }
+        }
+        Ok(moved)
     }
 
     /// Move every folder of a conversation into `<root>\_cho-xoa\...` (same
@@ -181,8 +262,14 @@ impl ZaloReader {
             let (kind, id) = match key.split_once('_') {
                 Some(("0", id)) => ("direct", id.to_string()),
                 Some(("1", id)) => ("group", id.to_string()),
+                Some((p, id)) if p.chars().all(|c| c.is_ascii_digit()) => ("group", id.to_string()),
+                Some((p, id)) if p.starts_with('g') => ("group", id.to_string()),
                 _ => continue,
             };
+            // Keep the first (person) entry if an id appears under several prefixes.
+            if map.contains_key(&id) {
+                continue;
+            }
             let parsed: Value = match serde_json::from_str(&val) {
                 Ok(v) => v,
                 Err(_) => continue,
@@ -359,6 +446,7 @@ impl ChatReader for ZaloReader {
                 voice_count: voices,
                 file_count: files,
                 total_size,
+                first_activity: None,
                 last_activity,
             });
         }
