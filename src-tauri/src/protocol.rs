@@ -106,10 +106,13 @@ fn serve<R: Runtime>(
     let raw_path = request.uri().path();
     let decoded = urlencoding::decode(raw_path).map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut requested = decoded.into_owned();
-    // Windows: the URL path is "/F:\\Zalo Data\\..." — drop the leading "/".
+    // Windows: the URL path is "/F:\\..." or "/\\\\?\\F:\\..." (canonical
+    // paths carry the verbatim prefix) — drop the leading "/".
     {
         let b = requested.as_bytes();
-        if b.len() > 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        let drive = b.len() > 2 && b[1].is_ascii_alphabetic() && b[2] == b':';
+        let unc = b.len() > 1 && b[1] == b'\\';
+        if !b.is_empty() && b[0] == b'/' && (drive || unc) {
             requested.remove(0);
         }
     }
