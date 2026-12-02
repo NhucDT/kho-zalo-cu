@@ -206,7 +206,7 @@ pub async fn load_image(
 ) -> AppResult<media::ImageData> {
     let target = state.ensure_allowed(&path)?;
     let cache_root = cache_root(&app)?;
-    blocking(move || media::load_image(&target, max_dim, &cache_root)).await
+    blocking(move || media::load_image(&crate::services::noise::plain_path(&target, &cache_root), max_dim, &cache_root)).await
 }
 
 /// Poster frame for a video as a JPEG data URI, fitted inside `maxEdge` px.
@@ -225,7 +225,7 @@ pub async fn video_thumbnail(
     let target = state.ensure_allowed(&path)?;
     let cache_root = cache_root(&app)?;
     let max_edge = max_edge.unwrap_or(320);
-    blocking(move || video::thumbnail(&target, max_edge, &cache_root)).await
+    blocking(move || video::thumbnail(&crate::services::noise::plain_path(&target, &cache_root), max_edge, &cache_root)).await
 }
 
 /// Whether the backend can generate video posters at all (ffmpeg present).

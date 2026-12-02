@@ -124,6 +124,11 @@ fn serve<R: Runtime>(
         .ensure_allowed(&requested)
         .map_err(|_| StatusCode::FORBIDDEN)?;
 
+    // Tệp "fileNoise" của Zalo được giải ra bộ nhớ đệm rồi phục vụ như tệp thường.
+    let path = match app.path().app_cache_dir() {
+        Ok(cache) => crate::services::noise::plain_path(&path, &cache),
+        Err(_) => path,
+    };
     let meta = std::fs::metadata(&path).map_err(|_| StatusCode::NOT_FOUND)?;
     if !meta.is_file() {
         return Err(StatusCode::NOT_FOUND);

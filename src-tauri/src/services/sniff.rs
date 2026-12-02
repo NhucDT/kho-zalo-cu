@@ -36,7 +36,16 @@ pub fn detect(path: &Path) -> Format {
         .and_then(|mut f| f.read(&mut head))
         .unwrap_or(0);
 
-    from_bytes(&head[..read]).unwrap_or_else(|| from_extension(path).unwrap_or(UNKNOWN))
+    if let Some(f) = from_bytes(&head[..read]) {
+        return f;
+    }
+    // Tệp "fileNoise" của Zalo: đầu tệp bị đảo, thử nhận dạng lại sau khi giải.
+    if super::noise::is_noised(path) {
+        if let Some(f) = from_bytes(&super::noise::plain_head(path, HEAD)) {
+            return f;
+        }
+    }
+    from_extension(path).unwrap_or(UNKNOWN)
 }
 
 /// MIME type for the `media://` handler.

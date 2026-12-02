@@ -129,6 +129,9 @@ fn copy_one(src: &Path, dest_root: &Path, tz_offset_min: i32) -> AppResult<u64> 
     let file_name = target_name(src);
     let dest = dedupe(&sub, &file_name);
 
+    if crate::services::noise::is_noised(src) {
+        return Ok(crate::services::noise::decode_to(src, &dest)?);
+    }
     std::fs::copy(src, &dest)?;
     Ok(meta.len())
 }

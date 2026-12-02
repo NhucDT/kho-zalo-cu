@@ -10,6 +10,7 @@ pub mod diskcache;
 pub mod exporter;
 pub mod media;
 pub mod metadata;
+pub mod noise;
 pub mod scanner;
 pub mod sniff;
 pub mod transcode;
