@@ -80,6 +80,7 @@ pub fn run() {
             commands::kho_meta,
             commands::kho_mark_exported,
             commands::kho_schedule,
+            commands::kho_live_ids,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

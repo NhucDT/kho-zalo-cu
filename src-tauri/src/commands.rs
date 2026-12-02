@@ -254,9 +254,23 @@ pub async fn list_conversations<R: tauri::Runtime>(
     let (reader, root) = active_source(&state)?;
     let cache = cache_root(&app)?;
     blocking(move || {
+        // Mục nằm trong thư mục chờ xóa luôn mang trạng thái "Đã bỏ" (kể cả mục
+        // bỏ từ các bản trước, khi chưa có ghi trạng thái).
+        let trash = reader::zalo::ZaloReader::ids_under(&root.join("_cho-xoa"));
+        if !trash.is_empty() {
+            let marks = kho::load_marks(&root);
+            for id in &trash {
+                if marks.get(id).map(|m| m.status.as_str()) != Some("bo") {
+                    let _ = kho::set_status(&root, id, "bo");
+                }
+            }
+        }
         if !refresh.unwrap_or(false) {
             if let Some(list) = kho::read_cache(&cache, &root) {
-                return Ok(list);
+                let have: std::collections::HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
+                if trash.iter().all(|id| have.contains(id.as_str())) {
+                    return Ok(list);
+                }
             }
         }
         let list = reader.list_conversations(&root)?;
@@ -425,6 +439,20 @@ pub async fn kho_schedule(enable: Option<bool>) -> AppResult<bool> {
     blocking(move || match enable {
         Some(e) => kho::schedule_set(e),
         None => Ok(kho::schedule_status()),
+    })
+    .await
+}
+
+/// Id các cuộc trò chuyện có trong thư mục của Zalo đang dùng.
+#[tauri::command]
+pub async fn kho_live_ids(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let root = zalo_root(&state)?;
+    blocking(move || {
+        let mut ids = std::collections::HashSet::new();
+        for live in reader::zalo::ZaloReader::live_roots(&root) {
+            ids.extend(reader::zalo::ZaloReader::ids_under(&live.join("media")));
+        }
+        Ok(ids.into_iter().collect())
     })
     .await
 }

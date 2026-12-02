@@ -21,7 +21,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 // ---- Kho Zalo cũ: danh sách, sắp xếp, phân loại -----------------------------
 
 type Status = "" | "giu" | "luu" | "bo" | "daxoa";
-type ListFilter = "todo" | "all" | "group" | "person" | "giu" | "luu" | "bo" | "deep";
+type ListFilter = "todo" | "all" | "group" | "person" | "giu" | "luu" | "bo" | "deep" | "live";
 type SortKey = "size" | "count" | "rate" | "newest" | "oldest" | "name";
 type Freq = "all" | "nhieu" | "vua" | "it";
 
@@ -32,6 +32,7 @@ const LIST_FILTERS: { key: ListFilter; label: string }[] = [
   { key: "person", label: "Người" },
   { key: "giu", label: "⭐ Giữ" },
   { key: "luu", label: "✅ Đã lưu" },
+  { key: "live", label: "🟢 Zalo đang dùng" },
   { key: "bo", label: "🗑 Đã bỏ" },
   { key: "deep", label: "🔎 Lục sâu" },
 ];
@@ -104,6 +105,7 @@ export function ChatView() {
   const [trash, setTrash] = useState<{ files: number; bytes: number } | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [deep, setDeep] = useState<Conversation[] | null>(null);
+  const [liveIds, setLiveIds] = useState<Set<string>>(new Set());
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -130,6 +132,7 @@ export function ChatView() {
     (async () => {
       await load(false);
       api.khoSchedule().then(setDaily).catch(() => {});
+      api.khoLiveIds().then((ids) => setLiveIds(new Set(ids))).catch(() => {});
       api
         .khoMeta()
         .then((m) => setExportAge(Math.floor((Date.now() / 1000 - m.lastExport) / 86400)))
@@ -232,6 +235,9 @@ export function ChatView() {
         case "group":
           if (c.kind !== "group" || st === "bo") return false;
           break;
+        case "live":
+          if (!liveIds.has(c.id) || st === "bo") return false;
+          break;
         case "person":
           if (c.kind === "group" || st === "bo") return false;
           if (freq !== "all" && freqOf(c) !== freq) return false;
@@ -256,7 +262,7 @@ export function ChatView() {
     };
     list = [...list].sort(by[sort]);
     return list;
-  }, [conversations, marks, search, filter, sort, freq, deep]);
+  }, [conversations, marks, search, filter, sort, freq, deep, liveIds]);
 
   // Phím tắt duyệt nhanh: ↑ ↓ chuyển cuộc trò chuyện, G = Giữ, B = Bỏ.
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -313,11 +319,13 @@ export function ChatView() {
       if (st === "") r.todo = (r.todo ?? 0) + 1;
       if (st && st !== "bo") r[st] = (r[st] ?? 0) + 1;
       if (st === "bo") r.bo = (r.bo ?? 0) + 1;
-      else if (c.kind === "group") r.group = (r.group ?? 0) + 1;
+      if (st !== "bo" && liveIds.has(c.id)) r.live = (r.live ?? 0) + 1;
+      if (st === "bo") {
+      } else if (c.kind === "group") r.group = (r.group ?? 0) + 1;
       else r.person = (r.person ?? 0) + 1;
     }
     return r;
-  }, [conversations, marks]);
+  }, [conversations, marks, liveIds]);
 
   async function cleanTrash() {
     const info = await api.khoTrashInfo().catch(() => null);
@@ -443,7 +451,8 @@ export function ChatView() {
         )}
         {filter === "deep" && (
           <div className="kho-note" style={{ margin: 8 }}>
-            Các thư mục Zalo không hiện ra: bộ đệm, ảnh thu nhỏ, tệp tạm. Có thể còn ảnh của tin nhắn đã xóa
+            Các thư mục phụ của Zalo: ảnh thu nhỏ, tệp tạm (mỗi thư mục hiện tối đa 3.000 tệp mới nhất).
+            Ảnh trong bộ đệm của từng người, nhóm đã được gộp thẳng vào cuộc trò chuyện đó. Có thể còn ảnh của tin nhắn đã xóa
             hoặc thu hồi. Chỉ xem, không sửa gì.
             {deep === null && " Đang quét…"}
           </div>

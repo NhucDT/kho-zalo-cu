@@ -1,6 +1,6 @@
 [package]
 name = "my-zalo"
-version = "0.1.0"
+version = "0.3.2"
 description = "Local chat-app data explorer (read-only)"
 authors = ["you"]
 edition = "2021"

@@ -85,6 +85,7 @@ export const api = {
     invoke<{ copied: number; bytes: number; skipped: number; failed: number; sources: string[]; notes: string[] }>(
       "kho_sync"
     ),
+  khoLiveIds: () => invoke<string[]>("kho_live_ids"),
   khoDeepList: () => invoke<Conversation[]>("kho_deep_list"),
   khoMeta: () => invoke<{ lastExport: number; lastSync: number }>("kho_meta"),
   khoMarkExported: () => invoke<unknown>("kho_mark_exported"),

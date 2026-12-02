@@ -61,7 +61,7 @@ fn cache_file(cache_root: &Path, root: &Path) -> PathBuf {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    cache_root.join(format!("ds-{key}.json"))
+    cache_root.join(format!("ds-{}-{key}.json", env!("CARGO_PKG_VERSION")))
 }
 
 pub fn read_cache(cache_root: &Path, root: &Path) -> Option<Vec<Conversation>> {
