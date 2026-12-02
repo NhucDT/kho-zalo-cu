@@ -206,6 +206,39 @@ export function ChatView() {
     setPicking(false);
   }
 
+  // Bỏ mọi NHÓM chưa được đánh dấu Giữ / Đã lưu. Người (chat riêng) không đụng tới.
+  const [sweeping, setSweeping] = useState<string | null>(null);
+  async function sweepGroups() {
+    const list = (conversations ?? []).filter((c) => c.kind === "group" && statusOf(c) === "");
+    const kept = (conversations ?? []).filter((c) => c.kind === "group" && ["giu", "luu"].includes(statusOf(c))).length;
+    if (list.length === 0) {
+      window.alert("Không còn nhóm nào chưa xử lý.");
+      return;
+    }
+    const bytes = list.reduce((t, c) => t + c.totalSize, 0);
+    const ok = window.confirm(
+      `BỎ MỌI NHÓM CHƯA GIỮ\n\n` +
+        `Sẽ bỏ ${list.length} nhóm (${formatBytes(bytes)}).\n` +
+        `Giữ nguyên: ${kept} nhóm đã đánh dấu Giữ hoặc Đã lưu, và toàn bộ chat riêng với từng người.\n\n` +
+        (kept === 0 ? `CHÚ Ý: anh chưa đánh dấu Giữ nhóm nào!\n\n` : "") +
+        `Ảnh, video chỉ dời vào thư mục chờ xóa, vẫn Hoàn tác được cho tới khi bấm Dọn bộ nhớ.\n\nTiếp tục?`
+    );
+    if (!ok) return;
+    let i = 0;
+    for (const c of list) {
+      setSweeping(`Đang bỏ ${++i}/${list.length}…`);
+      await discard(c);
+    }
+    setSweeping(null);
+  }
+
+  async function bulkRestore() {
+    const list = (conversations ?? []).filter((c) => picked.has(c.id) && statusOf(c) === "bo");
+    for (const c of list) await restore(c);
+    setPicked(new Set());
+    setPicking(false);
+  }
+
   async function toggleDaily() {
     try {
       setDaily(await api.khoSchedule(!daily));
@@ -386,6 +419,9 @@ export function ChatView() {
             <button className="kho-btn danger full" onClick={cleanTrash} disabled={cleaning}>
               {cleaning ? "Đang dọn…" : "🧹 Dọn bộ nhớ (xóa hẳn mục đã Bỏ)"}
             </button>
+            <button className="kho-btn full" style={{ marginTop: 6 }} onClick={sweepGroups} disabled={sweeping !== null}>
+              {sweeping ?? "🧺 Bỏ mọi nhóm chưa Giữ"}
+            </button>
             <div className="kho-sum-row small" style={{ marginBottom: 0 }}>
               <span>⏰ Tự chép từ Zalo mỗi ngày (12:15)</span>
               <button className={`kho-btn${daily ? " on" : ""}`} onClick={toggleDaily} disabled={daily === null}>
@@ -434,9 +470,15 @@ export function ChatView() {
                 <button className="kho-btn" onClick={() => bulk("giu")} disabled={picked.size === 0}>
                   ⭐ Giữ
                 </button>
-                <button className="kho-btn danger" onClick={() => bulk("bo")} disabled={picked.size === 0}>
-                  🗑 Bỏ
-                </button>
+                {filter === "bo" ? (
+                  <button className="kho-btn" onClick={bulkRestore} disabled={picked.size === 0}>
+                    ↩ Hoàn tác
+                  </button>
+                ) : (
+                  <button className="kho-btn danger" onClick={() => bulk("bo")} disabled={picked.size === 0}>
+                    🗑 Bỏ
+                  </button>
+                )}
                 <button className="kho-btn ghost" onClick={() => { setPicking(false); setPicked(new Set()); }}>
                   Thôi
                 </button>
