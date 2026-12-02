@@ -105,7 +105,14 @@ fn serve<R: Runtime>(
     // The absolute file path is percent-encoded into the URL path.
     let raw_path = request.uri().path();
     let decoded = urlencoding::decode(raw_path).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let requested = decoded.into_owned();
+    let mut requested = decoded.into_owned();
+    // Windows: the URL path is "/F:\\Zalo Data\\..." — drop the leading "/".
+    {
+        let b = requested.as_bytes();
+        if b.len() > 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            requested.remove(0);
+        }
+    }
 
     // Validate against the allow-listed source root (rejects path traversal and
     // anything outside the selected data directory).

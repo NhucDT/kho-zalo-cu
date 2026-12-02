@@ -2,7 +2,7 @@
 // calls `invoke`; components import from here so the IPC surface stays small
 // and discoverable.
 
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   BinaryInfo,
   ColumnInfo,
@@ -88,13 +88,11 @@ export const api = {
  * each decode a multi-megapixel original, and worth omitting for the lightbox.
  */
 export function assetUrl(path: string, maxEdge?: number): string {
-  const encoded = path
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-  // Absolute paths start with "/", so `encoded` already begins with "/".
+  // convertFileSrc gives `media://localhost/<path>` on macOS/Linux and
+  // `http://media.localhost/<path>` on Windows (WebView2 can't load custom
+  // schemes directly), and encodes Windows paths (`F:\...`) safely.
   const query = maxEdge ? `?max=${maxEdge}` : "";
-  return `media://localhost${encoded}${query}`;
+  return `${convertFileSrc(path, "media")}${query}`;
 }
 
 /** Normalize a rejected invoke into a readable message. */
