@@ -62,22 +62,41 @@ impl ZaloReader {
             .collect()
     }
 
+    /// Như `pc_conv_dirs` nhưng tìm trong thư mục chờ xóa — để xem lại mục đã Bỏ.
+    fn trash_conv_dirs(root: &Path, id: &str) -> Vec<PathBuf> {
+        let Some((acct, conv)) = id.split_once('-') else { return Vec::new() };
+        let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok(acct) || !ok(conv) {
+            return Vec::new();
+        }
+        let base = root.join("_cho-xoa").join(acct).join("ZaloDownloads");
+        Self::PC_KINDS
+            .iter()
+            .map(|k| base.join(k).join(conv))
+            .filter(|p| p.is_dir())
+            .collect()
+    }
+
     fn pc_list(root: &Path) -> AppResult<Vec<Conversation>> {
         let contacts = Self::contact_map(root);
 
         // (account, kind, conv folder) — every leaf to walk.
         let mut jobs: Vec<(String, &'static str, PathBuf)> = Vec::new();
-        for acct in std::fs::read_dir(Self::media_dir(root))?.flatten() {
-            let acct_name = acct.file_name().to_string_lossy().into_owned();
-            let zd = acct.path().join("ZaloDownloads");
-            if !zd.is_dir() || !acct_name.chars().all(|c| c.is_ascii_digit()) {
-                continue;
-            }
-            for kind in Self::PC_KINDS {
-                let Ok(rd) = std::fs::read_dir(zd.join(kind)) else { continue };
-                for conv in rd.flatten() {
-                    if conv.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                        jobs.push((acct_name.clone(), kind, conv.path()));
+        // Cả thư mục chờ xóa, để mục đã Bỏ vẫn hiện trong danh sách "Đã bỏ".
+        for base in [Self::media_dir(root), root.join("_cho-xoa")] {
+            let Ok(accts) = std::fs::read_dir(&base) else { continue };
+            for acct in accts.flatten() {
+                let acct_name = acct.file_name().to_string_lossy().into_owned();
+                let zd = acct.path().join("ZaloDownloads");
+                if !zd.is_dir() || !acct_name.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                for kind in Self::PC_KINDS {
+                    let Ok(rd) = std::fs::read_dir(zd.join(kind)) else { continue };
+                    for conv in rd.flatten() {
+                        if conv.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                            jobs.push((acct_name.clone(), kind, conv.path()));
+                        }
                     }
                 }
             }
@@ -732,7 +751,9 @@ impl ZaloReader {
         }
         if Self::is_pc_layout(root) {
             let mut items = Vec::new();
-            for d in Self::pc_conv_dirs(root, conversation_id) {
+            let mut dirs = Self::pc_conv_dirs(root, conversation_id);
+            dirs.extend(Self::trash_conv_dirs(root, conversation_id));
+            for d in dirs {
                 items.extend(collect_media(&d)?.into_iter().filter(|it| {
                     if it.kind == "sticker" && !kinds.iter().any(|k| k == "sticker") {
                         return false;
@@ -811,7 +832,11 @@ mod pc_tests {
 
         assert_eq!(ZaloReader::discard(&root, "1507-5751_group").unwrap(), 2);
         assert!(root.join("_cho-xoa/1507/ZaloDownloads/picture/5751_group/a.jpg").exists());
-        assert_eq!(ZaloReader.list_conversations(&root).unwrap().len(), 1);
+        // Mục đã Bỏ vẫn nằm trong danh sách và vẫn xem lại được.
+        assert_eq!(ZaloReader.list_conversations(&root).unwrap().len(), 2);
+        assert_eq!(ZaloReader.conversation_all_media(&root, "1507-5751_group", &[]).unwrap().len(), 2);
+        assert_eq!(ZaloReader::restore(&root, "1507-5751_group").unwrap(), 2);
+        assert!(root.join("media/1507/ZaloDownloads/picture/5751_group/a.jpg").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
