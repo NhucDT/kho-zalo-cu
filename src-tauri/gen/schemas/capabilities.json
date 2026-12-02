@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Minimal capability set. All filesystem access goes through custom read-only commands; the frontend has no direct FS plugin access.","local":true,"windows":["main"],"permissions":["core:default"]}}

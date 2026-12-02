@@ -1,0 +1,45 @@
+[package]
+name = "my-zalo"
+version = "0.1.0"
+description = "Local chat-app data explorer (read-only)"
+authors = ["you"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "my_zalo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+walkdir = "2"
+rusqlite = { version = "0.31", features = ["bundled", "column_decltype"] }
+base64 = "0.22"
+urlencoding = "2.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Pure-Rust JPEG XL decoder — most Zalo pictures are .jxl, which WebKit can't
+# render. `rayon` (its default) parallelizes the decode; it's ~3x faster.
+jxl-oxide = { version = "0.12", default-features = false, features = ["rayon"] }
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = ["jpeg", "png", "gif", "webp", "bmp"]
+
+[profile.dev]
+# Slightly faster iterative builds while keeping usable backtraces.
+incremental = true
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
