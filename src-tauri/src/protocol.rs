@@ -106,8 +106,8 @@ fn serve<R: Runtime>(
     let raw_path = request.uri().path();
     let decoded = urlencoding::decode(raw_path).map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut requested = decoded.into_owned();
-    // Windows: the URL path is "/F:\\..." or "/\\\\?\\F:\\..." (canonical
-    // paths carry the verbatim prefix) — drop the leading "/".
+    // Windows: the URL path is "/F:\\Zalo Data\\..." or, for canonical
+    // paths, "/\\\\?\\F:\\..." — drop the leading "/" in both cases.
     {
         let b = requested.as_bytes();
         let drive = b.len() > 2 && b[1].is_ascii_alphabetic() && b[2] == b':';
